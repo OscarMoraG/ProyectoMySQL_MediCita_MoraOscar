@@ -79,12 +79,6 @@ WHERE p.id = @nuevo_paciente;
 CALL sp_registrar_paciente('PA', '1098555777', 'Juliana', 'Rey Calderón', '2000-06-15', 'FEMENINO',
                            NULL, 1, NULL, '3158887766', @otro_paciente);
 SELECT @otro_paciente AS mismo_numero_otro_tipo;
--- ⚠️ ESPERADO: ERROR 1644 (45000): Ya existe un paciente con documento CC 1098555777
-CALL sp_registrar_paciente('CC', '1098555777', 'Otra', 'Persona', '1990-01-01', 'FEMENINO',
-                           NULL, 1, NULL, '3000000001', @duplicado);
--- ⚠️ ESPERADO: ERROR 1644 (45000): El tipo de documento XX no existe
-CALL sp_registrar_paciente('XX', '123', 'Otra', 'Persona', '1990-01-01', 'FEMENINO',
-                           NULL, 1, NULL, '3000000001', @tipo_malo);
 
 -- ---------------------------------------------------------------------
 -- P-2 · sp_cancelar_cita: cancela una cita PROGRAMADA o CONFIRMADA.
@@ -143,14 +137,6 @@ DELIMITER ;
 -- se crea en 06_triggers.sql; allí se repite la prueba y se ve el historial.
 CALL sp_cancelar_cita(277, 'VIAJE', 'recepcion.cabecera', '2026-11-30 10:15:00');
 SELECT id, status, cancellation_reason_id, updated_by, status_changed_at FROM appointments WHERE id = 277;
--- ⚠️ ESPERADO: ERROR 1644 (45000): El motivo de cancelación es obligatorio
-CALL sp_cancelar_cita(278, '', 'recepcion.canaveral', '2026-11-30 10:20:00');
--- ⚠️ ESPERADO: ERROR 1644 (45000): El motivo "PEREZA" no existe en el catálogo
-CALL sp_cancelar_cita(278, 'PEREZA', 'recepcion.canaveral', '2026-11-30 10:20:00');
--- ⚠️ ESPERADO: ERROR 1644 (45000): No se puede cancelar una cita en estado ATENDIDA
-CALL sp_cancelar_cita(1, 'OLVIDO', 'recepcion.cabecera', '2026-11-30 10:25:00');
--- ⚠️ ESPERADO: ERROR 1644 (45000): No se puede cancelar una cita en estado CANCELADA
-CALL sp_cancelar_cita(277, 'OLVIDO', 'recepcion.cabecera', '2026-11-30 10:30:00');
 
 -- ---------------------------------------------------------------------
 -- P-3 · sp_agendar_cita: agenda validando, cada cosa con su mensaje:
@@ -249,15 +235,6 @@ DELIMITER ;
 CALL sp_agendar_cita(8, 2, 5, 8, 2, '2026-12-03 09:00:00', 'recepcion.giron', @cita_nueva);
 SELECT @cita_nueva AS cita_creada;
 SELECT * FROM appointment_status_history WHERE appointment_id = @cita_nueva;
--- ⚠️ ESPERADO: ERROR 1644 (45000): El médico no tiene la especialidad indicada
-CALL sp_agendar_cita(8, 3, 6, 1, 2, '2026-12-03 09:00:00', 'recepcion.cabecera', @c1);
--- ⚠️ ESPERADO: ERROR 1644 (45000): El médico no atiende en la sede del consultorio
-CALL sp_agendar_cita(8, 3, 1, 4, 2, '2026-12-03 09:00:00', 'recepcion.canaveral', @c2);
--- ⚠️ ESPERADO: ERROR 1644 (45000): El médico no está disponible: fuera de horario, con novedad o con otra cita
-CALL sp_agendar_cita(8, 8, 1, 1, 2, '2026-12-02 14:00:00', 'recepcion.cabecera', @c3);
--- ⚠️ ESPERADO: ERROR 1644 (45000): El consultorio ya está ocupado en ese horario
--- (Rincón está libre a las 07:40, pero el consultorio 102 lo usa Duarte)
-CALL sp_agendar_cita(8, 3, 1, 2, 2, '2026-12-01 07:40:00', 'recepcion.cabecera', @c4);
 
 -- ---------------------------------------------------------------------
 -- P-4 · sp_facturar_atencion: factura una atención en UNA transacción.
@@ -362,22 +339,7 @@ CALL sp_facturar_atencion(201, '2026-11-30', @factura);
 SELECT f.invoice_number, f.plan_id, f.copay_percentage, f.total_amount, f.patient_amount, f.insurer_amount, f.status
 FROM invoices f WHERE f.id = @factura;
 SELECT * FROM invoice_items WHERE invoice_id = @factura;
--- ⚠️ ESPERADO: ERROR 1644 (45000): La atención 201 ya fue facturada (FV-000201)
-CALL sp_facturar_atencion(201, '2026-11-30', @factura_doble);
 
--- Transacción: se agrega a la atención 204 un servicio SIN tarifa. La
--- factura alcanza a insertarse, pero el renglón falla → ROLLBACK total.
-INSERT INTO services (cups_code, name) VALUES ('999999', 'Servicio de prueba sin tarifa');
-INSERT INTO attendance_procedures (attendance_id, service_id, quantity)
-VALUES (204, LAST_INSERT_ID(), 1);
--- ⚠️ ESPERADO: ERROR 1644 (45000): No hay tarifa vigente para el servicio 13 y el plan 1 en la fecha 2026-11-30
-CALL sp_facturar_atencion(204, '2026-11-30', @factura_fallida);
-SELECT COUNT(*) AS facturas_de_la_204_debe_ser_0 FROM invoices WHERE attendance_id = 204;
--- Limpieza de la prueba
-DELETE FROM attendance_procedures
-WHERE attendance_id = 204
-  AND service_id = (SELECT id FROM services WHERE cups_code = '999999');
-DELETE FROM services WHERE cups_code = '999999';
 
 -- ---------------------------------------------------------------------
 -- P-5 · sp_reporte_produccion: con un CURSOR recorre los médicos y, para
@@ -446,8 +408,6 @@ DELIMITER ;
 
 -- Pruebas P-5
 CALL sp_reporte_produccion('2026-11-01', '2026-11-30');
--- ⚠️ ESPERADO: ERROR 1644 (45000): Rango de fechas inválido
-CALL sp_reporte_produccion('2026-11-30', '2026-11-01');
 
 -- ---------------------------------------------------------------------
 -- Procedimiento de apoyo · sp_registrar_atencion
@@ -503,5 +463,67 @@ DELIMITER ;
 CALL sp_registrar_atencion(254, '2026-11-30 13:25:00', 'Control de rutina', 'lgomez', @atencion_nueva);
 SELECT a.id, a.status, t.id AS atencion, t.attended_at
 FROM appointments a JOIN attendances t ON t.appointment_id = a.id WHERE a.id = 254;
+
+-- =====================================================================
+-- PRUEBAS QUE DEBEN FALLAR
+-- Van todas al final para que Workbench cree primero todos los objetos.
+-- Workbench se detiene en el primer error: ejecuta cada una con el
+-- cursor encima y Cmd + Enter, o activa "continue on SQL script error".
+-- El error que aparece ES el resultado correcto de la prueba.
+-- =====================================================================
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): Ya existe un paciente con documento CC 1098555777
+CALL sp_registrar_paciente('CC', '1098555777', 'Otra', 'Persona', '1990-01-01', 'FEMENINO',
+                           NULL, 1, NULL, '3000000001', @duplicado);
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): El tipo de documento XX no existe
+CALL sp_registrar_paciente('XX', '123', 'Otra', 'Persona', '1990-01-01', 'FEMENINO',
+                           NULL, 1, NULL, '3000000001', @tipo_malo);
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): El motivo de cancelación es obligatorio
+CALL sp_cancelar_cita(278, '', 'recepcion.canaveral', '2026-11-30 10:20:00');
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): El motivo "PEREZA" no existe en el catálogo
+CALL sp_cancelar_cita(278, 'PEREZA', 'recepcion.canaveral', '2026-11-30 10:20:00');
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): No se puede cancelar una cita en estado ATENDIDA
+CALL sp_cancelar_cita(1, 'OLVIDO', 'recepcion.cabecera', '2026-11-30 10:25:00');
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): No se puede cancelar una cita en estado CANCELADA
+CALL sp_cancelar_cita(277, 'OLVIDO', 'recepcion.cabecera', '2026-11-30 10:30:00');
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): El médico no tiene la especialidad indicada
+CALL sp_agendar_cita(8, 3, 6, 1, 2, '2026-12-03 09:00:00', 'recepcion.cabecera', @c1);
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): El médico no atiende en la sede del consultorio
+CALL sp_agendar_cita(8, 3, 1, 4, 2, '2026-12-03 09:00:00', 'recepcion.canaveral', @c2);
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): El médico no está disponible: fuera de horario, con novedad o con otra cita
+CALL sp_agendar_cita(8, 8, 1, 1, 2, '2026-12-02 14:00:00', 'recepcion.cabecera', @c3);
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): El consultorio ya está ocupado en ese horario
+-- (Rincón está libre a las 07:40, pero el consultorio 102 lo usa Duarte)
+CALL sp_agendar_cita(8, 3, 1, 2, 2, '2026-12-01 07:40:00', 'recepcion.cabecera', @c4);
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): La atención 201 ya fue facturada (FV-000201)
+CALL sp_facturar_atencion(201, '2026-11-30', @factura_doble);
+
+-- Transacción: se agrega a la atención 204 un servicio SIN tarifa. La
+-- factura alcanza a insertarse, pero el renglón falla → ROLLBACK total.
+INSERT INTO services (cups_code, name) VALUES ('999999', 'Servicio de prueba sin tarifa');
+INSERT INTO attendance_procedures (attendance_id, service_id, quantity)
+VALUES (204, LAST_INSERT_ID(), 1);
+-- ⚠️ ESPERADO: ERROR 1644 (45000): No hay tarifa vigente para el servicio 13 y el plan 1 en la fecha 2026-11-30
+CALL sp_facturar_atencion(204, '2026-11-30', @factura_fallida);
+SELECT COUNT(*) AS facturas_de_la_204_debe_ser_0 FROM invoices WHERE attendance_id = 204;
+-- Limpieza de la prueba
+DELETE FROM attendance_procedures
+WHERE attendance_id = 204
+  AND service_id = (SELECT id FROM services WHERE cups_code = '999999');
+DELETE FROM services WHERE cups_code = '999999';
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): Rango de fechas inválido
+CALL sp_reporte_produccion('2026-11-30', '2026-11-01');
+
 -- ⚠️ ESPERADO: ERROR 1644 (45000): Solo se atiende una cita PROGRAMADA o CONFIRMADA; esta está CANCELADA
 CALL sp_registrar_atencion(277, '2026-12-07 07:40:00', 'Control', 'asalazar', @x);

@@ -62,14 +62,6 @@ SET @f_anular = (SELECT f.id FROM invoices f
                  ORDER BY f.id LIMIT 1);
 CALL sp_anular_factura(@f_anular, '2026-11-30 11:00:00', 'Servicio facturado al plan equivocado');
 SELECT id, invoice_number, status, voided_at, void_reason FROM invoices WHERE id = @f_anular;
--- ⚠️ ESPERADO: ERROR 1644 (45000): La factura 99999 no existe
-CALL sp_anular_factura(99999, '2026-11-30 11:00:00', 'No existe');
--- ⚠️ ESPERADO: ERROR 1644 (45000): La factura ya está anulada
-CALL sp_anular_factura(70, '2026-11-30 11:00:00', 'Otra vez');
--- ⚠️ ESPERADO: ERROR 1644 (45000): El motivo de anulación es obligatorio
-CALL sp_anular_factura(3, '2026-11-30 11:00:00', '   ');
--- ⚠️ ESPERADO: ERROR 1644 (45000): No se puede anular una factura que tiene abonos
-CALL sp_anular_factura(3, '2026-11-30 11:00:00', 'Error de digitación');
 
 -- ---------------------------------------------------------------------
 -- Limpieza previa (para que el script se pueda correr varias veces)
@@ -321,6 +313,26 @@ SHOW GRANTS FOR 'usr_admin_bd'@'localhost'    USING rol_admin_bd;
 --    Query OK
 -- ❌ SELECT * FROM mysql.user LIMIT 1;
 --    ERROR 1142 (42000): SELECT command denied to user 'usr_admin_bd'@'localhost' for table 'user'
+
+-- =====================================================================
+-- PRUEBAS QUE DEBEN FALLAR
+-- Van todas al final para que Workbench cree primero todos los objetos.
+-- Workbench se detiene en el primer error: ejecuta cada una con el
+-- cursor encima y Cmd + Enter, o activa "continue on SQL script error".
+-- El error que aparece ES el resultado correcto de la prueba.
+-- =====================================================================
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): La factura 99999 no existe
+CALL sp_anular_factura(99999, '2026-11-30 11:00:00', 'No existe');
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): La factura ya está anulada
+CALL sp_anular_factura(70, '2026-11-30 11:00:00', 'Otra vez');
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): El motivo de anulación es obligatorio
+CALL sp_anular_factura(3, '2026-11-30 11:00:00', '   ');
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): No se puede anular una factura que tiene abonos
+CALL sp_anular_factura(3, '2026-11-30 11:00:00', 'Error de digitación');
 
 -- ---------------------------------------------------------------------
 -- Script de limpieza (descomentar para borrar usuarios y roles)

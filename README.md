@@ -33,10 +33,10 @@ sql/07_eventos.sql        5 eventos + pruebas (tarda unos 20 s por los SLEEP)
 sql/08_dcl.sql            sp_anular_factura, roles, usuarios, permisos y evidencia
 ```
 
-Algunas sentencias **deben fallar** (están marcadas con `-- ⚠️ ESPERADO: ERROR <código>`). Para que el script siga después de ellas:
+Algunas sentencias **deben fallar** (están marcadas con `-- ⚠️ ESPERADO: ERROR <código>`). En cada archivo van todas juntas en una sección final **"Pruebas que deben fallar"**, después de crear todos los objetos y de las pruebas que funcionan: así, aunque el cliente se detenga en el primer error, todas las funciones, procedimientos, triggers, roles y usuarios quedan creados. Para ejecutar también esas pruebas:
 
 - **Consola de MySQL:** `mysql -u root -p --force < sql/01_ddl.sql` (y así con cada archivo), o dentro de la consola `SOURCE sql/01_ddl.sql;`, que continúa después de un error.
-- **Workbench:** en la barra del editor SQL, activar el botón *"Toggle whether execution of SQL script should continue after failed statements"* antes de ejecutar cada archivo.
+- **Workbench:** en la barra del editor SQL, activar el botón *"Toggle whether execution of SQL script should continue after failed statements"* antes de ejecutar cada archivo, o ejecutar cada prueba de la sección final por separado (cursor encima y Cmd/Ctrl + Enter).
 
 Resultado de la corrida completa sobre un servidor limpio (los errores obtenidos son exactamente los esperados):
 

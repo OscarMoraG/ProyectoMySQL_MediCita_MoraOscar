@@ -50,15 +50,6 @@ DELIMITER ;
 -- Pruebas T-1 (atención 201)
 INSERT INTO vital_signs (attendance_id, measured_at, systolic_bp, diastolic_bp, heart_rate, temperature_c, weight_kg, height_cm)
 VALUES (201, '2026-11-30 08:20:00', 128, 82, 76, 36.8, 72.40, 168.0);
--- ⚠️ ESPERADO: ERROR 1644 (45000): Presión sistólica imposible: 1200 (rango 60–260)
-INSERT INTO vital_signs (attendance_id, measured_at, systolic_bp, diastolic_bp, heart_rate, temperature_c, weight_kg, height_cm)
-VALUES (201, '2026-11-30 08:25:00', 1200, 80, 76, 36.8, 72.40, 168.0);
--- ⚠️ ESPERADO: ERROR 1644 (45000): Temperatura imposible: 5.0 °C (rango 30–45)
-INSERT INTO vital_signs (attendance_id, measured_at, systolic_bp, diastolic_bp, heart_rate, temperature_c, weight_kg, height_cm)
-VALUES (201, '2026-11-30 08:25:00', 120, 80, 76, 5, 72.40, 168.0);
--- ⚠️ ESPERADO: ERROR 1644 (45000): La presión diastólica debe ser menor que la sistólica
-INSERT INTO vital_signs (attendance_id, measured_at, systolic_bp, diastolic_bp, heart_rate, temperature_c, weight_kg, height_cm)
-VALUES (201, '2026-11-30 08:25:00', 110, 120, 76, 36.5, 72.40, 168.0);
 
 -- ---------------------------------------------------------------------
 -- T-2 · trg_invoices_before_delete
@@ -76,8 +67,6 @@ END$$
 DELIMITER ;
 
 -- Prueba T-2
--- ⚠️ ESPERADO: ERROR 1644 (45000): Las facturas no se borran: anúlela
-DELETE FROM invoices WHERE id = 1;
 SELECT id, invoice_number, status FROM invoices WHERE id = 1;   -- sigue ahí
 
 -- ---------------------------------------------------------------------
@@ -163,15 +152,9 @@ SELECT id, status, total_amount, fn_saldo_factura(id) AS saldo FROM invoices WHE
 INSERT INTO payments (invoice_id, payment_method_id, amount, paid_at, reference)
 VALUES (@f201, 1, 1950.00, '2026-11-30 09:00:00', NULL);
 SELECT id, status, fn_saldo_factura(id) AS saldo FROM invoices WHERE id = @f201;   -- PARCIAL
--- ⚠️ ESPERADO: ERROR 1644 (45000): El abono supera el saldo de la factura
-INSERT INTO payments (invoice_id, payment_method_id, amount, paid_at, reference)
-VALUES (@f201, 4, 99999.00, '2026-11-30 09:30:00', 'REF-PRUEBA');
 INSERT INTO payments (invoice_id, payment_method_id, amount, paid_at, reference)
 VALUES (@f201, 4, 37050.00, '2026-11-30 10:00:00', 'REF-EPS-201');
 SELECT id, status, fn_saldo_factura(id) AS saldo FROM invoices WHERE id = @f201;   -- PAGADA
--- ⚠️ ESPERADO: ERROR 1644 (45000): No se pueden registrar abonos a una factura anulada
-INSERT INTO payments (invoice_id, payment_method_id, amount, paid_at, reference)
-VALUES (70, 1, 1000.00, '2026-11-30 10:30:00', NULL);
 
 -- ---------------------------------------------------------------------
 -- T-5 · trg_prescription_items_before_insert
@@ -220,6 +203,38 @@ WHERE pa.patient_id = 6;
 -- Funciona: Dolex (acetaminofén, id 5)
 INSERT INTO prescription_items (prescription_id, medication_id, dose, frequency, duration_days)
 VALUES (144, 5, '250 mg', 'cada 8 horas', 3);
+
+-- =====================================================================
+-- PRUEBAS QUE DEBEN FALLAR
+-- Van todas al final para que Workbench cree primero todos los objetos.
+-- Workbench se detiene en el primer error: ejecuta cada una con el
+-- cursor encima y Cmd + Enter, o activa "continue on SQL script error".
+-- El error que aparece ES el resultado correcto de la prueba.
+-- =====================================================================
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): Presión sistólica imposible: 1200 (rango 60–260)
+INSERT INTO vital_signs (attendance_id, measured_at, systolic_bp, diastolic_bp, heart_rate, temperature_c, weight_kg, height_cm)
+VALUES (201, '2026-11-30 08:25:00', 1200, 80, 76, 36.8, 72.40, 168.0);
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): Temperatura imposible: 5.0 °C (rango 30–45)
+INSERT INTO vital_signs (attendance_id, measured_at, systolic_bp, diastolic_bp, heart_rate, temperature_c, weight_kg, height_cm)
+VALUES (201, '2026-11-30 08:25:00', 120, 80, 76, 5, 72.40, 168.0);
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): La presión diastólica debe ser menor que la sistólica
+INSERT INTO vital_signs (attendance_id, measured_at, systolic_bp, diastolic_bp, heart_rate, temperature_c, weight_kg, height_cm)
+VALUES (201, '2026-11-30 08:25:00', 110, 120, 76, 36.5, 72.40, 168.0);
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): Las facturas no se borran: anúlela
+DELETE FROM invoices WHERE id = 1;
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): El abono supera el saldo de la factura
+INSERT INTO payments (invoice_id, payment_method_id, amount, paid_at, reference)
+VALUES (@f201, 4, 99999.00, '2026-11-30 09:30:00', 'REF-PRUEBA');
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): No se pueden registrar abonos a una factura anulada
+INSERT INTO payments (invoice_id, payment_method_id, amount, paid_at, reference)
+VALUES (70, 1, 1000.00, '2026-11-30 10:30:00', NULL);
+
 -- ⚠️ ESPERADO: ERROR 1644 (45000): El paciente es alérgico a IBUPROFENO: no se puede formular este medicamento
 -- (Motrin es otra marca, pero el principio activo es el mismo)
 INSERT INTO prescription_items (prescription_id, medication_id, dose, frequency, duration_days)

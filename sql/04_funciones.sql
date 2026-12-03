@@ -42,8 +42,6 @@ SELECT fn_edad('1955-12-01', '2026-11-30') AS edad_70;           -- 70: aún no 
 SELECT CONCAT(first_name, ' ', last_name) AS paciente,
        fn_edad(birth_date, '2026-11-30') AS edad_al_corte
 FROM patients ORDER BY edad_al_corte DESC LIMIT 5;
--- ⚠️ ESPERADO: ERROR 1644 (45000): La fecha de referencia es anterior a la fecha de nacimiento
-SELECT fn_edad('2026-11-30', '2000-01-01');
 
 -- ---------------------------------------------------------------------
 -- F-2 · fn_imc: índice de masa corporal = peso / (talla en metros)^2.
@@ -115,8 +113,6 @@ DELIMITER ;
 SELECT fn_tarifa_vigente(1, 4, '2026-10-15') AS tarifa_antigua;   -- 60500.00
 SELECT fn_tarifa_vigente(1, 4, '2026-11-15') AS tarifa_actual;    -- 65000.00
 SELECT fn_tarifa_vigente(1, 2, '2026-11-15') AS tarifa_subsidiado; -- 39000.00
--- ⚠️ ESPERADO: ERROR 1644 (45000): No hay tarifa vigente para el servicio 1 y el plan 4 en la fecha 2027-02-01
-SELECT fn_tarifa_vigente(1, 4, '2027-02-01');
 
 -- ---------------------------------------------------------------------
 -- F-4 · fn_saldo_factura: total − suma de abonos. Anulada → 0.
@@ -153,8 +149,6 @@ DELIMITER ;
 -- Pruebas F-4
 SELECT id, invoice_number, status, total_amount, fn_saldo_factura(id) AS saldo
 FROM invoices WHERE id IN (1, 3, 70);    -- PAGADA → 0, PARCIAL → saldo, ANULADA → 0
--- ⚠️ ESPERADO: ERROR 1644 (45000): La factura no existe
-SELECT fn_saldo_factura(99999);
 
 -- ---------------------------------------------------------------------
 -- F-5 · fn_medico_disponible: 1 si el médico puede atender en el
@@ -226,3 +220,20 @@ SELECT fn_medico_disponible(3, '2026-12-03 11:50:00', 30) AS fuera_horario_0;  -
 SELECT fn_medico_disponible(3, '2026-12-05 08:00:00', 20) AS sabado_0;         -- 0: no atiende sábados
 SELECT fn_medico_disponible(8, '2026-12-02 14:00:00', 20) AS vacaciones_0;     -- 0: Gómez está de vacaciones
 SELECT fn_medico_disponible(12, '2026-12-07 08:00:00', 20) AS inactivo_0;      -- 0: Serrano está inactiva
+
+-- =====================================================================
+-- PRUEBAS QUE DEBEN FALLAR
+-- Van todas al final para que Workbench cree primero todos los objetos.
+-- Workbench se detiene en el primer error: ejecuta cada una con el
+-- cursor encima y Cmd + Enter, o activa "continue on SQL script error".
+-- El error que aparece ES el resultado correcto de la prueba.
+-- =====================================================================
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): La fecha de referencia es anterior a la fecha de nacimiento
+SELECT fn_edad('2026-11-30', '2000-01-01');
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): No hay tarifa vigente para el servicio 1 y el plan 4 en la fecha 2027-02-01
+SELECT fn_tarifa_vigente(1, 4, '2027-02-01');
+
+-- ⚠️ ESPERADO: ERROR 1644 (45000): La factura no existe
+SELECT fn_saldo_factura(99999);
