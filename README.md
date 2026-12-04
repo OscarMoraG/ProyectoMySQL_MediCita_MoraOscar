@@ -119,19 +119,19 @@ Si empieza a atender en Piedecuesta hay que insertar 2 filas (una por especialid
 
 ## 5. Diagramas
 
-### 5.1 Diagrama entidad-relación hecho a mano
+### 5.1 Diagrama entidad-relación
 
-![Diagrama ER a mano](diagramas/00_diagrama_er.jpg)
+![Diagrama ER](diagramas/00_diagrama_er.png)
 
-> PENDIENTE (Oscar): foto o escaneo legible del diagrama hecho en papel.
+**Nota:** este diagrama **no se hizo a mano**. Se generó digitalmente desde `sql/01_ddl.sql` con Graphviz. Muestra las 26 tablas principales del modelo (pacientes, médicos, agenda, atención, fórmulas, alergias, aseguramiento y facturación), solo con sus llaves y columnas clave, para que se lean las relaciones con notación pata de gallo (| uno, O cero, < muchos).
 
 ### 5.2 Diagrama lógico por ingeniería inversa
 
 ![Diagrama lógico](diagramas/00_diagrama_logico.png)
 
-> PENDIENTE (Oscar): Workbench → Database → Reverse Engineer sobre `medicita_ips`, exportar como PNG.
+**Nota sobre cómo se obtuvo:** la versión de MySQL Workbench instalada (26.10) ya no trae la opción *Database → Reverse Engineer*. Por eso este diagrama lógico no se sacó de Workbench: se generó automáticamente leyendo `sql/01_ddl.sql` (todas las `CREATE TABLE`, sus `PRIMARY KEY`, `FOREIGN KEY` y `UNIQUE`) y dibujándolo con Graphviz. Igual que la ingeniería inversa, sale de lo que realmente está en el código y no de lo que se planeó en papel. Muestra las 43 tablas agrupadas en los 9 bloques, con la PK subrayada, las marcas FK/UQ y la notación pata de gallo (| uno, O cero, < muchos).
 
-**Diferencias entre los dos diagramas:** PENDIENTE (Oscar). Si el diagrama a mano y el de Workbench no coinciden, explicar aquí qué cambió y por qué.
+**Diferencias entre los dos diagramas:** los dos salen del mismo `01_ddl.sql`, así que no hay contradicciones entre ellos. El 5.1 es una vista resumida (26 tablas principales, solo llaves y columnas clave) para leer las relaciones del negocio. El 5.2 es el modelo completo: las 43 tablas con todas sus columnas y tipos, incluidos los catálogos (ciudades, tipos de documento, motivos de cancelación, medios de pago) y los bloques de laboratorio, recordatorios y encuestas.
 
 ## 6. Reglas que la estructura no puede proteger
 
