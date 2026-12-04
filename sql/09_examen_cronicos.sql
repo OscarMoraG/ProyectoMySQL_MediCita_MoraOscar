@@ -587,3 +587,59 @@ CALL sp_inscribir_paciente_cronico(26, 'HIPERTENSION', 1, '2026-08-01', 30, @x);
 CALL sp_inscribir_paciente_cronico(1, 'HIPERTENSION', 1, '2026-11-30', 30, @x);
 -- ⚠️ ESPERADO: ERROR 1644 (medición en un control PROGRAMADO: el control 4)
 INSERT INTO control_measurements (control_id, indicator, measured_value) VALUES (4, 'IMC', 22);
+/* ===========================================================
+   5. DCL
+   =========================================================== */
+USE medicita_ips;
+
+DROP USER IF EXISTS 'enfermera_medicita'@'localhost';
+DROP ROLE IF EXISTS rol_enfermeria_cronicos;
+
+CREATE ROLE rol_enfermeria_cronicos;
+
+-- Consultar las 5 tablas del programa
+GRANT SELECT ON medicita_ips.program_goals TO rol_enfermeria_cronicos;
+GRANT SELECT ON medicita_ips.program_enrollments TO rol_enfermeria_cronicos;
+GRANT SELECT ON medicita_ips.program_controls TO rol_enfermeria_cronicos;
+GRANT SELECT ON medicita_ips.control_measurements TO rol_enfermeria_cronicos;
+GRANT SELECT ON medicita_ips.program_alerts TO rol_enfermeria_cronicos;
+
+-- Programar controles y actualizar solo estado, fecha de realización y nota
+GRANT INSERT ON medicita_ips.program_controls TO rol_enfermeria_cronicos;
+GRANT UPDATE (status, performed_at, notes) ON medicita_ips.program_controls TO rol_enfermeria_cronicos;
+
+-- Registrar mediciones
+GRANT INSERT ON medicita_ips.control_measurements TO rol_enfermeria_cronicos;
+
+-- Gestionar alertas: solo estado, fecha de gestión y nota
+GRANT UPDATE (status, managed_at, management_note) ON medicita_ips.program_alerts TO rol_enfermeria_cronicos;
+
+-- Inscribir solo con el procedimiento; usar la función
+GRANT EXECUTE ON PROCEDURE medicita_ips.sp_inscribir_paciente_cronico TO rol_enfermeria_cronicos;
+GRANT EXECUTE ON FUNCTION medicita_ips.fn_dias_sin_control TO rol_enfermeria_cronicos;
+
+-- Nombres de pacientes y médicos, y teléfonos (sin documento, dirección ni correo)
+GRANT SELECT (id, first_name, last_name) ON medicita_ips.patients TO rol_enfermeria_cronicos;
+GRANT SELECT (id, first_name, last_name) ON medicita_ips.doctors TO rol_enfermeria_cronicos;
+GRANT SELECT (patient_id, phone_number, phone_type, is_main) ON medicita_ips.patient_phones TO rol_enfermeria_cronicos;
+
+CREATE USER 'enfermera_medicita'@'localhost' IDENTIFIED BY 'Practica2026!';
+GRANT rol_enfermeria_cronicos TO 'enfermera_medicita'@'localhost';
+SET DEFAULT ROLE rol_enfermeria_cronicos TO 'enfermera_medicita'@'localhost';
+
+SHOW GRANTS FOR 'enfermera_medicita'@'localhost' USING rol_enfermeria_cronicos;
+-- Evidencia: pruebas iniciando sesión como enfermera_medicita (mysql -u enfermera_medicita)
+-- Permitido: SELECT first_name, last_name FROM patients LIMIT 3;   -> devuelve 3 nombres
+-- Permitido: CALL sp_inscribir_paciente_cronico(26,'HIPERTENSION',1,'2026-11-30',30,@i);  -> inscribe (id 13)
+-- ⚠️ ESPERADO: ERROR 1143 (42000): SELECT command denied to user 'enfermera_medicita'@'localhost' for column 'email' in table 'patients'
+--    (SELECT email FROM patients LIMIT 1;)
+-- ⚠️ ESPERADO: ERROR 1142 (42000): DELETE command denied to user 'enfermera_medicita'@'localhost' for table 'program_alerts'
+--    (DELETE FROM program_alerts WHERE id = 1;)
+-- ⚠️ ESPERADO: ERROR 1142 (42000): UPDATE command denied to user 'enfermera_medicita'@'localhost' for table 'program_goals'
+--    (UPDATE program_goals SET max_value = 150 WHERE id = 1;)
+-- ⚠️ ESPERADO: ERROR 1142 (42000): INSERT command denied to user 'enfermera_medicita'@'localhost' for table 'program_enrollments'
+--    (INSERT directo de una inscripción: solo se puede con el procedimiento)
+
+-- Limpieza
+DROP USER IF EXISTS 'enfermera_medicita'@'localhost';
+DROP ROLE IF EXISTS rol_enfermeria_cronicos;
