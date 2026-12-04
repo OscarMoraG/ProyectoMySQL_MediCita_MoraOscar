@@ -200,16 +200,45 @@ La evidencia (`SHOW GRANTS`, una acción permitida y una denegada por rol con el
 
 ## 9. Capturas
 
-> PENDIENTE (Oscar): tomar las capturas en Workbench y guardarlas en `diagramas/` o en una carpeta `capturas/`.
+Todas las capturas están en la carpeta `capturas/` y se tomaron en MySQL Workbench sobre la base `medicita_ips` ya cargada.
 
-| Qué | Sugerencia |
-|---|---|
-| Consulta 1 | Q11 (médico–especialidad–sede, la 4FN) |
-| Consulta 2 | Q19 (cartera por aseguradora sin duplicar) |
-| Consulta 3 | Q30 (top 3 diagnósticos por sede con ventana) |
-| Procedimiento | `sp_agendar_cita` con el caso que funciona y uno que falla |
-| Trigger | T-5 rechazando Motrin a la paciente alérgica al ibuprofeno |
-| Evento | E-4 antes y después (facturas que pasan a VENCIDA) |
+### 9.1 Consulta Q1 · pacientes nacidos antes de 1960
+
+Filtro por fecha, `CONCAT` para armar el nombre y orden del mayor al menor.
+
+![Q1](capturas/01_consulta_q1_pacientes_antes_1960.png)
+
+### 9.2 Consulta Q11 · médico, especialidad y sede
+
+Reconstruye con dos JOIN las combinaciones que la 4FN separó en `doctor_specialties` y `doctor_sites`. El Dr. Pabón aparece 4 veces (2 especialidades × 2 sedes) aunque en la base solo tiene 2 + 2 filas.
+
+![Q11](capturas/02_consulta_q11_medico_especialidad_sede.png)
+
+### 9.3 Consulta Q30 · los 3 diagnósticos más frecuentes por sede
+
+CTE + función de ventana `ROW_NUMBER() OVER (PARTITION BY sede …)`. Se usa `ROW_NUMBER` y no `RANK` para que salgan exactamente 3 por sede; el empate se rompe por código CIE-10.
+
+![Q30](capturas/03_consulta_q30_top3_diagnosticos_sede.png)
+
+### 9.4 Procedimiento `sp_agendar_cita`
+
+Agenda una cita revisando especialidad, sede, horario, novedades y cruces del médico y del consultorio. La cita queda **PROGRAMADA** y su primer estado queda en el historial.
+
+![sp_agendar_cita](capturas/04_procedimiento_sp_agendar_cita.png)
+
+### 9.5 Trigger T-5 · alergia por principio activo
+
+Se intenta formular Motrin a la paciente alérgica al **ibuprofeno**. El trigger `BEFORE INSERT` de `prescription_items` busca el principio activo del medicamento en sus alergias y lanza el error 1644. El error es la prueba de que funciona: la fila no se inserta.
+
+![Trigger alergia](capturas/05_trigger_alergia_ibuprofeno.png)
+
+### 9.6 Evento E-4 · facturas vencidas
+
+Lista de los 5 eventos de la base y conteo de facturas por estado. `evt_marcar_facturas_vencidas_diario` pasó a **VENCIDA** las facturas con más de 30 días sin pagar completas; nadie cambió ese estado a mano.
+
+![Eventos](capturas/06a_evento_lista_eventos.png)
+
+![Facturas por estado](capturas/06b_evento_facturas_por_estado.png)
 
 ## 10. Decisiones de diseño
 
@@ -227,8 +256,16 @@ La evidencia (`SHOW GRANTS`, una acción permitida y una denegada por rol con el
 
 ## 11. Conclusiones
 
-> PENDIENTE (Oscar): escribir con tus palabras. Ideas para desarrollar:
-> - Por qué fue importante corroborar las reglas antes de diseñar (6 de las 15 estaban mal y 1 incompleta).
-> - Qué reglas resolvió la estructura y cuáles necesitaron triggers, procedimientos o eventos.
-> - Cómo el diseño evita los tres incidentes de octubre.
-> - Qué fue lo más difícil y qué aprendiste.
+1. **Corroborar las reglas antes de diseñar cambió el modelo.** De las 15 reglas preliminares, 6 estaban mal (RP-02, 03, 08, 10, 13 y 14) y 1 estaba incompleta (RP-06). Si hubiera diseñado con la lista original, la base tendría un solo teléfono por paciente, una sola especialidad por médico, un precio único por servicio y facturas que se borran. Las entrevistas además dieron 15 reglas nuevas (RN-16 a RN-30) que no estaban en ninguna lista.
+
+2. **La estructura protege todo lo que puede.** Llaves primarias y foráneas, `UNIQUE`, `CHECK`, `NOT NULL` y columnas generadas resuelven la mayoría de las reglas sin una línea de código: documento único por tipo, un solo teléfono principal y una sola afiliación vigente (`main_flag` / `active_flag` + `UNIQUE`), motivo obligatorio al cancelar, abonos mayores que 0, la encuesta solo para citas atendidas porque cuelga de `attendances`. Lo que depende de otras filas o del tiempo (cruces de horario, alergias, saldos, vencimientos) no lo puede revisar un `CHECK`, y para eso se usaron triggers, procedimientos y eventos.
+
+3. **Los tres incidentes de octubre ya no pueden repetirse.**
+   - **Doble cita:** `sp_agendar_cita` usa `fn_medico_disponible` y revisa también el consultorio. Recepción solo tiene permiso de ejecutar el procedimiento, no de insertar directo en la tabla.
+   - **Alergia:** la alergia se guarda contra el principio activo y no contra la marca, así el trigger T-5 rechaza Motrin, Advil o cualquier marca con ibuprofeno (captura 9.5).
+   - **Cartera:** la factura copia precio y copago del día, las facturas no se borran (trigger T-2), el estado lo calculan el trigger T-4 y el evento E-4, y la consulta de cartera suma los abonos en una subconsulta para no duplicar valores.
+
+4. **Normalizar y desnormalizar son decisiones, no reglas fijas.** Llevé el modelo a 4FN (especialidades y sedes del médico en tablas separadas) y no guardé la hora de fin de la cita porque se calcula. Pero la factura sí repite precio y copago a propósito, porque es un documento legal que no debe cambiar cuando cambian las tarifas.
+
+5. **Lo más difícil** fue la validación de la agenda: que la cita quepa completa en el horario, que no caiga en novedades y que no se cruce con otra del médico ni del consultorio, sin contar las canceladas. También aprendí que el orden de los scripts importa: Workbench se detiene en el primer error, así que las pruebas que deben fallar las dejé al final de cada archivo. Y que un evento hay que probarlo con datos controlados y luego desactivarlo para que no modifique los datos de prueba.
+
