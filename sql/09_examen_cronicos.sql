@@ -182,8 +182,8 @@ UPDATE program_controls SET notes = 'Paciente confirmó asistencia' WHERE id = 4
 SELECT id, status, notes FROM program_controls WHERE id = 4;
 -- Ajuste: la inscripción debe ser igual o posterior al primer diagnóstico (RC-02)
 SELECT id, patient_id, program, enrolled_on FROM program_enrollments WHERE id IN (3, 5);
-UPDATE program_enrollments SET enrolled_on = '2026-09-28' WHERE id = 3;
-UPDATE program_enrollments SET enrolled_on = '2026-10-19' WHERE id = 5;
+UPDATE program_enrollments SET enrolled_on = '2026-09-29' WHERE id = 3;
+UPDATE program_enrollments SET enrolled_on = '2026-10-20' WHERE id = 5;
 SELECT id, patient_id, program, enrolled_on FROM program_enrollments WHERE id IN (3, 5);
 
 -- Verificación RC-02: debe devolver 0 filas (toda inscripción tiene su diagnóstico a la fecha o antes)
@@ -204,3 +204,148 @@ VALUES (1, 1, 'HIPERTENSION', '2026-11-01', 30);
 -- ⚠️ ESPERADO: ERROR 3819 (meta con máximo menor que el mínimo)
 INSERT INTO program_goals (program, indicator, min_value, max_value, unit)
 VALUES ('DIABETES','IMC', 30, 20, 'kg/m²');
+/* ===========================================================
+   3. DQL
+   Fecha de corte: 2026-11-30 (incluido)
+   =========================================================== */
+USE medicita_ips;
+
+-- Consulta 1 · ¿A quién hay que llamar en diciembre?
+-- Negocio: la jefe de enfermería prepara llamadas de confirmación.
+-- Técnica: JOIN entre control, inscripción, paciente y médico, y LEFT JOIN
+-- al teléfono principal para que el control salga aunque no tenga teléfono.
+SELECT pc.scheduled_on AS fecha_control,
+       CONCAT(p.first_name, ' ', p.last_name) AS paciente,
+       ph.phone_number AS telefono_principal,
+       pe.program AS programa,
+       pc.control_type AS tipo_control,
+       CONCAT(d.first_name, ' ', d.last_name) AS medico_tratante
+FROM program_controls pc
+JOIN program_enrollments pe ON pe.id = pc.enrollment_id
+JOIN patients p ON p.id = pe.patient_id
+JOIN doctors d ON d.id = pe.doctor_id
+LEFT JOIN patient_phones ph ON ph.patient_id = p.id AND ph.is_main = TRUE
+WHERE pc.status = 'PROGRAMADO'
+  AND pc.scheduled_on >= '2026-12-01' AND pc.scheduled_on < '2027-01-01'
+ORDER BY pc.scheduled_on, paciente;
+
+-- Consulta 2 · ¿Qué mediciones de noviembre se salieron de la meta?
+-- Negocio: revisión del comité. Técnica: JOIN con program_goals por programa e
+-- indicador (si no hay meta, el JOIN descarta la fila) y comparación solo
+-- contra los límites que no son NULL.
+SELECT DATE(pc.performed_at) AS fecha,
+       CONCAT(p.first_name, ' ', p.last_name) AS paciente,
+       pe.program AS programa,
+       cm.indicator AS indicador,
+       cm.measured_value AS valor,
+       g.min_value AS meta_minima,
+       g.max_value AS meta_maxima
+FROM control_measurements cm
+JOIN program_controls pc ON pc.id = cm.control_id
+JOIN program_enrollments pe ON pe.id = pc.enrollment_id
+JOIN patients p ON p.id = pe.patient_id
+JOIN program_goals g ON g.program = pe.program AND g.indicator = cm.indicator
+WHERE pc.status = 'REALIZADO'
+  AND pc.performed_at >= '2026-11-01' AND pc.performed_at < '2026-12-01'
+  AND ((g.min_value IS NOT NULL AND cm.measured_value < g.min_value)
+    OR (g.max_value IS NOT NULL AND cm.measured_value > g.max_value))
+ORDER BY fecha, paciente, indicador;
+
+-- Consulta 3 · Cumplimiento por médico tratante
+-- Negocio: la Dra. Ortiz habla con los médicos. Técnica: GROUP BY con
+-- agregados condicionales (SUM de una comparación). Se excluyen los
+-- CANCELADO y los controles con fecha posterior al corte.
+SELECT CONCAT(d.first_name, ' ', d.last_name) AS medico_tratante,
+       COUNT(*) AS controles_debidos,
+       SUM(pc.status = 'REALIZADO') AS realizados,
+       SUM(pc.status <> 'REALIZADO') AS no_realizados,
+       ROUND(100 * SUM(pc.status = 'REALIZADO') / COUNT(*), 2) AS porcentaje_cumplimiento
+FROM program_controls pc
+JOIN program_enrollments pe ON pe.id = pc.enrollment_id
+JOIN doctors d ON d.id = pe.doctor_id
+WHERE pc.scheduled_on <= '2026-11-30' AND pc.status <> 'CANCELADO'
+GROUP BY d.id, d.first_name, d.last_name
+ORDER BY porcentaje_cumplimiento ASC, medico_tratante;
+
+-- Consulta 4 · ¿A quién falta inscribir?
+-- Negocio: búsqueda activa. Técnica: NOT EXISTS (cuenta también la inscripción
+-- egresada) y tabla derivada que traduce el código CIE-10 al programa.
+SELECT p.document_number AS documento,
+       CONCAT(p.first_name, ' ', p.last_name) AS paciente,
+       prog.program AS programa_sugerido,
+       MAX(DATE(a.attended_at)) AS ultimo_diagnostico
+FROM patients p
+JOIN appointments ap ON ap.patient_id = p.id
+JOIN attendances a ON a.appointment_id = ap.id
+JOIN attendance_diagnoses ad ON ad.attendance_id = a.id
+JOIN diagnoses d ON d.id = ad.diagnosis_id
+JOIN (SELECT 'I10' AS code, 'HIPERTENSION' AS program
+      UNION ALL
+      SELECT 'E11', 'DIABETES') prog ON prog.code = d.code
+WHERE NOT EXISTS (SELECT 1 FROM program_enrollments pe
+                  WHERE pe.patient_id = p.id AND pe.program = prog.program)
+GROUP BY p.id, p.document_number, p.first_name, p.last_name, prog.program
+ORDER BY paciente;
+
+-- Consulta 5 · ¿Quién está atrasado?
+-- Negocio: inscripciones activas con más días sin control que su intervalo.
+-- Técnica: CTE (primero el último control realizado hasta el corte con
+-- subconsulta correlacionada, luego los días); si nunca vino, se cuenta
+-- desde la fecha de inscripción con COALESCE.
+WITH ultimo AS (
+  SELECT pe.id, pe.patient_id, pe.program, pe.interval_days, pe.enrolled_on,
+         (SELECT MAX(DATE(pc.performed_at))
+          FROM program_controls pc
+          WHERE pc.enrollment_id = pe.id AND pc.status = 'REALIZADO'
+            AND DATE(pc.performed_at) <= '2026-11-30') AS ultimo_control
+  FROM program_enrollments pe
+  WHERE pe.status = 'ACTIVA'
+),
+dias AS (
+  SELECT u.*, DATEDIFF('2026-11-30', COALESCE(u.ultimo_control, u.enrolled_on)) AS dias_sin_control
+  FROM ultimo u
+)
+SELECT CONCAT(p.first_name, ' ', p.last_name) AS paciente,
+       x.program AS programa,
+       x.interval_days AS intervalo_dias,
+       x.ultimo_control,
+       x.dias_sin_control,
+       x.dias_sin_control - x.interval_days AS dias_de_atraso
+FROM dias x
+JOIN patients p ON p.id = x.patient_id
+WHERE x.dias_sin_control > x.interval_days
+ORDER BY dias_de_atraso DESC, paciente;
+
+-- ⭐ Consulta 6 (bonificación) · Última presión de cada hipertenso
+-- Negocio: una sola pantalla. Técnica: UNION ALL de las tomas del programa y
+-- de los signos vitales, ROW_NUMBER() para quedarse con la más reciente por
+-- paciente y comparación contra la meta máxima.
+WITH tomas AS (
+  SELECT pe.patient_id, pc.performed_at AS toma, 'PROGRAMA' AS origen, cm.measured_value AS sistolica
+  FROM control_measurements cm
+  JOIN program_controls pc ON pc.id = cm.control_id
+  JOIN program_enrollments pe ON pe.id = pc.enrollment_id
+  WHERE cm.indicator = 'PRESION_SISTOLICA' AND pc.performed_at < '2026-12-01'
+  UNION ALL
+  SELECT ap.patient_id, vs.measured_at, 'CONSULTA', vs.systolic_bp
+  FROM vital_signs vs
+  JOIN attendances a ON a.id = vs.attendance_id
+  JOIN appointments ap ON ap.id = a.appointment_id
+  WHERE vs.systolic_bp IS NOT NULL AND vs.measured_at < '2026-12-01'
+),
+ordenadas AS (
+  SELECT t.*, ROW_NUMBER() OVER (PARTITION BY t.patient_id ORDER BY t.toma DESC) AS rn
+  FROM tomas t
+)
+SELECT CONCAT(p.first_name, ' ', p.last_name) AS paciente,
+       o.toma AS ultima_toma,
+       o.origen,
+       o.sistolica,
+       g.max_value AS meta_maxima,
+       IF(o.sistolica > g.max_value, 'FUERA_DE_META', 'EN_META') AS estado
+FROM program_enrollments pe
+JOIN patients p ON p.id = pe.patient_id
+JOIN ordenadas o ON o.patient_id = pe.patient_id AND o.rn = 1
+JOIN program_goals g ON g.program = 'HIPERTENSION' AND g.indicator = 'PRESION_SISTOLICA'
+WHERE pe.program = 'HIPERTENSION' AND pe.status = 'ACTIVA'
+ORDER BY (o.sistolica > g.max_value) DESC, o.sistolica DESC, paciente;
