@@ -349,3 +349,241 @@ JOIN ordenadas o ON o.patient_id = pe.patient_id AND o.rn = 1
 JOIN program_goals g ON g.program = 'HIPERTENSION' AND g.indicator = 'PRESION_SISTOLICA'
 WHERE pe.program = 'HIPERTENSION' AND pe.status = 'ACTIVA'
 ORDER BY (o.sistolica > g.max_value) DESC, o.sistolica DESC, paciente;
+/* ===========================================================
+   4. DQL avanzado
+   =========================================================== */
+USE medicita_ips;
+
+-- ---------- 4.1 Función ----------
+DROP FUNCTION IF EXISTS fn_dias_sin_control;
+DELIMITER $$
+CREATE FUNCTION fn_dias_sin_control(p_inscripcion BIGINT, p_fecha DATE)
+RETURNS INT
+READS SQL DATA
+BEGIN
+  DECLARE v_inscrita DATE;
+  DECLARE v_ultimo DATE;
+
+  SELECT enrolled_on INTO v_inscrita
+  FROM program_enrollments WHERE id = p_inscripcion;
+
+  IF v_inscrita IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT MAX(DATE(performed_at)) INTO v_ultimo
+  FROM program_controls
+  WHERE enrollment_id = p_inscripcion
+    AND status = 'REALIZADO'
+    AND DATE(performed_at) <= p_fecha;
+
+  RETURN DATEDIFF(p_fecha, COALESCE(v_ultimo, v_inscrita));
+END$$
+DELIMITER ;
+
+-- Pruebas de la función
+SELECT fn_dias_sin_control(1, '2026-11-30') AS atrasado;            -- esperado: 46
+SELECT fn_dias_sin_control(10, '2026-11-30') AS nunca_ha_venido;    -- esperado: 46 (desde la inscripción)
+SELECT fn_dias_sin_control(2, '2026-11-30') AS al_dia;              -- esperado: 5
+SELECT fn_dias_sin_control(2, '2026-11-01') AS fecha_anterior;      -- esperado: 42 (el control del 25-nov no cuenta)
+SELECT fn_dias_sin_control(9999, '2026-11-30') AS no_existe;        -- esperado: NULL
+
+-- ---------- 4.2 Procedimiento ----------
+-- Decisión de diseño: "paciente activo" = existe y no tiene una inscripción
+-- egresada por FALLECIMIENTO (patients no tiene columna de activo).
+DROP PROCEDURE IF EXISTS sp_inscribir_paciente_cronico;
+DELIMITER $$
+CREATE PROCEDURE sp_inscribir_paciente_cronico(
+  IN p_paciente BIGINT,
+  IN p_programa VARCHAR(20),
+  IN p_medico BIGINT,
+  IN p_fecha DATE,
+  IN p_intervalo_dias INT,
+  OUT p_inscripcion_id BIGINT)
+BEGIN
+  DECLARE v_codigo VARCHAR(10);
+  DECLARE v_n INT;
+  DECLARE v_activo TINYINT;
+
+  DECLARE EXIT HANDLER FOR SQLEXCEPTION
+  BEGIN
+    ROLLBACK;
+    RESIGNAL;
+  END;
+
+  -- 1. programa válido
+  IF p_programa NOT IN ('HIPERTENSION', 'DIABETES') THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El programa no existe: use HIPERTENSION o DIABETES';
+  END IF;
+  SET v_codigo = IF(p_programa = 'HIPERTENSION', 'I10', 'E11');
+
+  -- 2. intervalo válido
+  IF p_intervalo_dias NOT IN (30, 60, 90) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El intervalo debe ser 30, 60 o 90 días';
+  END IF;
+
+  -- 3. paciente existe y está activo
+  SELECT COUNT(*) INTO v_n FROM patients WHERE id = p_paciente;
+  IF v_n = 0 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El paciente no existe';
+  END IF;
+  SELECT COUNT(*) INTO v_n FROM program_enrollments
+  WHERE patient_id = p_paciente AND discharge_reason = 'FALLECIMIENTO';
+  IF v_n > 0 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El paciente no está activo (egresado por fallecimiento)';
+  END IF;
+
+  -- 4. médico existe y está activo
+  SELECT COUNT(*) INTO v_n FROM doctors WHERE id = p_medico AND is_active = TRUE;
+  IF v_n = 0 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El médico tratante no existe o está inactivo';
+  END IF;
+
+  -- 5. diagnóstico del programa confirmado en una atención de esa fecha o anterior
+  SELECT COUNT(*) INTO v_n
+  FROM attendances a
+  JOIN appointments ap ON ap.id = a.appointment_id
+  JOIN attendance_diagnoses ad ON ad.attendance_id = a.id
+  JOIN diagnoses d ON d.id = ad.diagnosis_id
+  WHERE ap.patient_id = p_paciente AND d.code = v_codigo AND DATE(a.attended_at) <= p_fecha;
+  IF v_n = 0 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El paciente no tiene el diagnóstico del programa confirmado a esa fecha';
+  END IF;
+
+  -- 6. no está inscrito en ese programa
+  SELECT COUNT(*) INTO v_n FROM program_enrollments
+  WHERE patient_id = p_paciente AND program = p_programa;
+  IF v_n > 0 THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El paciente ya está inscrito en ese programa';
+  END IF;
+
+  -- inscripción y primer control: todo o nada
+  START TRANSACTION;
+    INSERT INTO program_enrollments (patient_id, doctor_id, program, enrolled_on, interval_days)
+    VALUES (p_paciente, p_medico, p_programa, p_fecha, p_intervalo_dias);
+    SET p_inscripcion_id = LAST_INSERT_ID();
+
+    INSERT INTO program_controls (enrollment_id, scheduled_on, control_type)
+    VALUES (p_inscripcion_id, DATE_ADD(p_fecha, INTERVAL p_intervalo_dias DAY), 'ENFERMERIA');
+  COMMIT;
+END$$
+DELIMITER ;
+
+-- Prueba que funciona: el paciente 23 (I10, sin inscribir)
+CALL sp_inscribir_paciente_cronico(23, 'HIPERTENSION', 1, '2026-11-30', 30, @ins);
+SELECT * FROM program_enrollments WHERE id = @ins;       -- esperado: inscripción ACTIVA, fecha 2026-11-30
+SELECT * FROM program_controls WHERE enrollment_id = @ins; -- esperado: 1 control PROGRAMADO el 2026-12-30
+
+-- ---------- 4.3 Trigger ----------
+-- Escribe en program_alerts (otra tabla), así no hay error 1442.
+DROP TRIGGER IF EXISTS trg_control_measurements_after_insert;
+DELIMITER $$
+CREATE TRIGGER trg_control_measurements_after_insert
+AFTER INSERT ON control_measurements
+FOR EACH ROW
+BEGIN
+  DECLARE v_estado VARCHAR(12);
+  DECLARE v_inscripcion BIGINT;
+  DECLARE v_realizado DATETIME;
+  DECLARE v_programa VARCHAR(20);
+  DECLARE v_min DECIMAL(8,2);
+  DECLARE v_max DECIMAL(8,2);
+
+  SELECT pc.status, pc.enrollment_id, pc.performed_at, pe.program
+  INTO v_estado, v_inscripcion, v_realizado, v_programa
+  FROM program_controls pc
+  JOIN program_enrollments pe ON pe.id = pc.enrollment_id
+  WHERE pc.id = NEW.control_id;
+
+  IF v_estado <> 'REALIZADO' THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'No se pueden registrar mediciones en un control que no está realizado';
+  END IF;
+
+  SELECT min_value, max_value INTO v_min, v_max
+  FROM program_goals
+  WHERE program = v_programa AND indicator = NEW.indicator;
+  -- si el indicador no tiene meta en ese programa, v_min y v_max quedan NULL
+
+  IF (v_min IS NOT NULL AND NEW.measured_value < v_min)
+     OR (v_max IS NOT NULL AND NEW.measured_value > v_max) THEN
+    INSERT INTO program_alerts (enrollment_id, measurement_id, alert_type, status, created_at, detail)
+    VALUES (v_inscripcion, NEW.id, 'FUERA_DE_META', 'ABIERTA', v_realizado,
+            CONCAT(NEW.indicator, ' ', NEW.measured_value, ' fuera de meta (',
+                   IFNULL(v_min, 'sin mínimo'), ' a ', IFNULL(v_max, 'sin máximo'), ')'));
+  END IF;
+END$$
+DELIMITER ;
+
+-- Pruebas del trigger: control nuevo del paciente 14 (hipertensión)
+INSERT INTO program_controls (enrollment_id, scheduled_on, control_type)
+VALUES (7, '2026-11-28', 'ENFERMERIA');
+SET @ctrl = LAST_INSERT_ID();
+UPDATE program_controls SET status = 'REALIZADO', performed_at = '2026-11-28 08:00:00' WHERE id = @ctrl;
+
+INSERT INTO control_measurements (control_id, indicator, measured_value) VALUES (@ctrl, 'LDL', 140);                -- fuera de meta (máx 129): genera alerta
+INSERT INTO control_measurements (control_id, indicator, measured_value) VALUES (@ctrl, 'PRESION_DIASTOLICA', 80);  -- en meta: no genera
+INSERT INTO control_measurements (control_id, indicator, measured_value) VALUES (@ctrl, 'GLUCOSA_AYUNAS', 100);     -- sin meta en hipertensión: no genera
+
+SELECT a.id, a.alert_type, a.status, a.created_at, a.detail
+FROM program_alerts a JOIN control_measurements m ON m.id = a.measurement_id
+WHERE m.control_id = @ctrl;                              -- esperado: 1 sola alerta (la del LDL)
+
+-- ---------- 4.4 Evento ----------
+DROP EVENT IF EXISTS evt_alertar_sin_control_diario;
+DELIMITER $$
+CREATE EVENT evt_alertar_sin_control_diario
+ON SCHEDULE EVERY 1 DAY STARTS CURRENT_TIMESTAMP + INTERVAL 2 SECOND
+ON COMPLETION PRESERVE
+DO
+BEGIN
+  -- 1. controles programados vencidos pasan a incumplidos (corte 2026-11-30)
+  UPDATE program_controls
+  SET status = 'INCUMPLIDO'
+  WHERE status = 'PROGRAMADO' AND scheduled_on < '2026-11-30';
+
+  -- 2. alerta SIN_CONTROL para inscripciones activas atrasadas, sin repetir
+  INSERT INTO program_alerts (enrollment_id, measurement_id, alert_type, status, created_at, detail)
+  SELECT pe.id, NULL, 'SIN_CONTROL', 'ABIERTA', '2026-11-30 06:00:00',
+         CONCAT('Lleva ', fn_dias_sin_control(pe.id, '2026-11-30'),
+                ' días sin control, intervalo ', pe.interval_days)
+  FROM program_enrollments pe
+  WHERE pe.status = 'ACTIVA'
+    AND fn_dias_sin_control(pe.id, '2026-11-30') > pe.interval_days
+    AND NOT EXISTS (SELECT 1 FROM program_alerts a
+                    WHERE a.enrollment_id = pe.id AND a.alert_type = 'SIN_CONTROL' AND a.status = 'ABIERTA');
+END$$
+DELIMITER ;
+
+-- Pruebas del evento. Primero se gestiona la alerta SIN_CONTROL de la inscripción 9,
+-- para que el evento tenga una alerta nueva que crear.
+UPDATE program_alerts SET status = 'GESTIONADA', managed_at = '2026-11-30 07:00:00', management_note = 'Se llamó al paciente'
+WHERE enrollment_id = 9 AND alert_type = 'SIN_CONTROL';
+SELECT COUNT(*) AS alertas_sin_control_antes FROM program_alerts WHERE alert_type = 'SIN_CONTROL';
+SELECT id, status FROM program_controls WHERE id = 12;   -- esperado: PROGRAMADO
+
+SELECT SLEEP(4);
+SELECT COUNT(*) AS alertas_sin_control_despues FROM program_alerts WHERE alert_type = 'SIN_CONTROL'; -- esperado: una más
+SELECT id, status FROM program_controls WHERE id = 12;   -- esperado: INCUMPLIDO
+
+-- Se dispara otra vez: no debe duplicar
+ALTER EVENT evt_alertar_sin_control_diario ON SCHEDULE EVERY 1 DAY STARTS CURRENT_TIMESTAMP + INTERVAL 2 SECOND;
+SELECT SLEEP(4);
+SELECT COUNT(*) AS alertas_sin_control_sin_duplicar FROM program_alerts WHERE alert_type = 'SIN_CONTROL'; -- esperado: igual al anterior
+
+ALTER EVENT evt_alertar_sin_control_diario DISABLE;
+
+-- ---------- Errores provocados de la parte 4 (uno por uno) ----------
+-- ⚠️ ESPERADO: ERROR 1644 (programa inexistente)
+CALL sp_inscribir_paciente_cronico(26, 'ASMA', 1, '2026-11-30', 30, @x);
+-- ⚠️ ESPERADO: ERROR 1644 (intervalo inválido)
+CALL sp_inscribir_paciente_cronico(26, 'HIPERTENSION', 1, '2026-11-30', 45, @x);
+-- ⚠️ ESPERADO: ERROR 1644 (paciente inexistente)
+CALL sp_inscribir_paciente_cronico(9999, 'HIPERTENSION', 1, '2026-11-30', 30, @x);
+-- ⚠️ ESPERADO: ERROR 1644 (médico inactivo: el 12)
+CALL sp_inscribir_paciente_cronico(26, 'HIPERTENSION', 12, '2026-11-30', 30, @x);
+-- ⚠️ ESPERADO: ERROR 1644 (diagnóstico posterior a la fecha de inscripción)
+CALL sp_inscribir_paciente_cronico(26, 'HIPERTENSION', 1, '2026-08-01', 30, @x);
+-- ⚠️ ESPERADO: ERROR 1644 (ya inscrito: el paciente 1 en hipertensión)
+CALL sp_inscribir_paciente_cronico(1, 'HIPERTENSION', 1, '2026-11-30', 30, @x);
+-- ⚠️ ESPERADO: ERROR 1644 (medición en un control PROGRAMADO: el control 4)
+INSERT INTO control_measurements (control_id, indicator, measured_value) VALUES (4, 'IMC', 22);
