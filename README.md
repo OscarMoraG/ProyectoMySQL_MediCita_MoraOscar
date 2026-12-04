@@ -129,7 +129,7 @@ Si empieza a atender en Piedecuesta hay que insertar 2 filas (una por especialid
 
 ![Diagrama lógico](diagramas/00_diagrama_logico.png)
 
-**Nota sobre cómo se obtuvo:** la versión de MySQL Workbench instalada (26.10) ya no trae la opción *Database → Reverse Engineer*. Por eso este diagrama lógico no se sacó de Workbench: se generó automáticamente leyendo `sql/01_ddl.sql` (todas las `CREATE TABLE`, sus `PRIMARY KEY`, `FOREIGN KEY` y `UNIQUE`) y dibujándolo con Graphviz. Igual que la ingeniería inversa, sale de lo que realmente está en el código y no de lo que se planeó en papel. Muestra las 43 tablas agrupadas en los 9 bloques, con la PK subrayada, las marcas FK/UQ y la notación pata de gallo (| uno, O cero, < muchos).
+**Nota sobre cómo se obtuvo:** la versión de MySQL Workbench instalada (26.10) ya no trae la opción *Database → Reverse Engineer*. Por eso este diagrama lógico no se sacó de Workbench: se generó automáticamente leyendo `sql/01_ddl.sql` (todas las `CREATE TABLE`, sus `PRIMARY KEY`, `FOREIGN KEY` y `UNIQUE`) y dibujándolo con Graphviz. Igual que la ingeniería inversa, sale de lo que realmente está en el código y no de lo que se planeó en papel. Muestra las 43 tablas agrupadas en los 9 bloques (y, desde el Examen #1, las 5 tablas del programa de crónicos en el bloque 10; ver la sección "Programa de crónicos"), con la PK subrayada, las marcas FK/UQ y la notación pata de gallo (| uno, O cero, < muchos).
 
 **Diferencias entre los dos diagramas:** los dos salen del mismo `01_ddl.sql`, así que no hay contradicciones entre ellos. El 5.1 es una vista resumida (26 tablas principales, solo llaves y columnas clave) para leer las relaciones del negocio. El 5.2 es el modelo completo: las 43 tablas con todas sus columnas y tipos, incluidos los catálogos (ciudades, tipos de documento, motivos de cancelación, medios de pago) y los bloques de laboratorio, recordatorios y encuestas.
 
@@ -269,3 +269,93 @@ Lista de los 5 eventos de la base y conteo de facturas por estado. `evt_marcar_f
 
 5. **Lo más difícil** fue la validación de la agenda: que la cita quepa completa en el horario, que no caiga en novedades y que no se cruce con otra del médico ni del consultorio, sin contar las canceladas. También aprendí que el orden de los scripts importa: Workbench se detiene en el primer error, así que las pruebas que deben fallar las dejé al final de cada archivo. Y que un evento hay que probarlo con datos controlados y luego desactivarlo para que no modifique los datos de prueba.
 
+## Programa de crónicos
+
+Examen #1 · rama `examen/MoraOscar` · archivo `sql/09_examen_cronicos.sql`.
+
+### 1. Problema que resuelve
+
+Los pacientes con hipertensión o diabetes solo aparecían en el sistema cuando se sentían mal y pedían una cita. Este módulo permite **inscribirlos** en un programa, **fijar metas** por indicador, **programar controles** periódicos, **registrar mediciones** y **generar alertas** cuando una medición se sale de la meta o cuando el paciente lleva demasiado tiempo sin control.
+
+### 2. Cómo ejecutarlo
+
+Primero se ejecutan `01` a `08` (ver sección 2) y luego el `09`. El archivo tiene sentencias marcadas `⚠️ ESPERADO` que deben fallar, así que se recomienda la terminal con `--force` para que continúe después de cada error:
+
+```
+mysql -u root -p --force medicita_ips < sql/09_examen_cronicos.sql
+```
+
+El archivo tiene 5 secciones: **1. DDL**, **2. DML**, **3. DQL**, **4. DQL avanzado** (función, procedimiento, trigger y evento) y **5. DCL**. Al final borra el usuario y el rol de prueba (limpieza).
+
+### 3. Tablas nuevas
+
+| Tabla | Para qué sirve | FK hacia tablas existentes | FK internas |
+|---|---|---|---|
+| `program_goals` | Metas por programa e indicador | — | — |
+| `program_enrollments` | Inscripción de un paciente en un programa | `patient_id` → `patients`, `doctor_id` → `doctors` | — |
+| `program_controls` | Controles programados y realizados | `attendance_id` → `attendances` (opcional) | `enrollment_id` → `program_enrollments` |
+| `control_measurements` | Mediciones tomadas en un control | — | `control_id` → `program_controls` |
+| `program_alerts` | Alertas FUERA_DE_META y SIN_CONTROL | — | `enrollment_id` → `program_enrollments`, `measurement_id` → `control_measurements` |
+
+### 4. Reglas y cómo se protegen
+
+| Regla | Cómo se protege |
+|---|---|
+| RC-02 · Inscribir solo con el diagnóstico del programa confirmado a esa fecha | Procedimiento `sp_inscribir_paciente_cronico` |
+| RC-03 · Un paciente no se inscribe dos veces en el mismo programa | `UNIQUE (patient_id, program)` |
+| RC-04 · Intervalo de control de 30, 60 o 90 días | `CHECK (interval_days IN (30,60,90))` y validación en el procedimiento |
+| RC-05 · Egresada si y solo si tiene fecha y motivo de egreso | `CHECK` "si y solo si" en `program_enrollments` |
+| RC-06 · Una meta por programa e indicador, con al menos un límite y máximo mayor que mínimo | `UNIQUE (program, indicator)` y dos `CHECK` |
+| RC-07 · Control REALIZADO si y solo si tiene fecha de realización | `CHECK` "si y solo si" en `program_controls` |
+| RC-08 · Una atención se enlaza a un solo control; un control por inscripción y fecha | `UNIQUE` en `attendance_id` y `UNIQUE (enrollment_id, scheduled_on)` |
+| RC-09 · Un valor por indicador en cada control, siempre positivo | `UNIQUE (control_id, indicator)` y `CHECK (measured_value > 0)` |
+| Medición solo en un control realizado | Trigger `trg_control_measurements_after_insert` (error 1644) |
+| RC-10 · Medición fuera de meta genera alerta | Trigger `trg_control_measurements_after_insert` |
+| RC-11 · Alerta por paciente sin control | Evento `evt_alertar_sin_control_diario` |
+| RC-12 · Alerta GESTIONADA si y solo si tiene fecha de gestión | `CHECK` "si y solo si" en `program_alerts` |
+
+**Decisiones de diseño:**
+
+- `patients` no tiene una columna de "activo". Por eso, **paciente activo** = existe y no tiene una inscripción egresada por FALLECIMIENTO.
+- "Fuera de meta" **no se guarda** en la medición: se calcula comparando contra `program_goals`. Guardarlo sería un dato derivado que puede quedar desactualizado si cambia la meta (3FN).
+- En `program_goals` un límite en `NULL` significa "sin límite" (por ejemplo, una meta que solo tiene máximo).
+
+### 5. Función `fn_dias_sin_control`
+
+Devuelve los días que lleva una inscripción sin control realizado, hasta una fecha dada. Si nunca ha tenido control, cuenta desde la fecha de inscripción.
+
+| Característica | Valor | Por qué |
+|---|---|---|
+| `READS SQL DATA` | Sí | Lee `program_enrollments` y `program_controls`, no los modifica |
+| `DETERMINISTIC` | No | Con los mismos parámetros puede dar otro resultado si cambian los datos |
+| Fecha | Parámetro `p_fecha` | No usa `CURDATE()`, para que el resultado sea reproducible con la fecha de corte |
+
+### 6. Rol `rol_enfermeria_cronicos` (privilegio mínimo)
+
+Usuario de prueba: `enfermera_medicita`.
+
+| Puede | No puede |
+|---|---|
+| Consultar las 5 tablas del programa | Borrar nada |
+| Programar controles y actualizar solo `status`, `performed_at` y `notes` | Cambiar metas |
+| Registrar mediciones | Inscribir con un `INSERT` directo |
+| Gestionar alertas: solo `status`, `managed_at` y `management_note` | Ver documento, dirección ni correo de los pacientes |
+| Ver nombres de pacientes y médicos, y teléfonos | Ver la facturación |
+| Inscribir solo con `sp_inscribir_paciente_cronico` y usar `fn_dias_sin_control` | |
+
+**Evidencia** (sección 5 del archivo, iniciando sesión como `enfermera_medicita`): consultar nombres funciona y el procedimiento inscribe al paciente 26; consultar `email` da **ERROR 1143**; `DELETE` en `program_alerts`, `UPDATE` en `program_goals` e `INSERT` directo en `program_enrollments` dan **ERROR 1142**.
+
+### 7. Diagrama lógico actualizado
+
+![Diagrama lógico](diagramas/00_diagrama_logico.png)
+
+El diagrama de la sección 5.2 se actualizó con las 5 tablas nuevas (bloque 10). Igual que antes, se **generó digitalmente desde el DDL** (`01_ddl.sql` más las `CREATE TABLE` de `09_examen_cronicos.sql`) con Graphviz, porque MySQL Workbench 26.10 no tiene ingeniería inversa.
+
+### 8. Evidencias del trigger y del evento
+
+| Objeto | Prueba | Resultado esperado |
+|---|---|---|
+| Trigger | Medición en un control PROGRAMADO | Rechazada con **ERROR 1644** |
+| Trigger | LDL 140 (meta máx. 129), diastólica 80 y glucosa 100 en un control de hipertensión | Solo se crea **una** alerta FUERA_DE_META (la del LDL) |
+| Evento | Se dispara una vez | El control vencido pasa a **INCUMPLIDO** y se crea una alerta **SIN_CONTROL** nueva |
+| Evento | Se dispara otra vez | **No duplica** la alerta (sigue abierta la anterior) |
